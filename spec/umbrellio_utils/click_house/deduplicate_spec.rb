@@ -13,7 +13,7 @@ describe UmbrellioUtils::ClickHouse do
       it "wraps the source in a dedup subquery keyed on the full sorting key" do
         expect(ch.from(:test_replacing).where(group_id: 1).deduplicate.sql).to eq(
           'SELECT * FROM (SELECT * FROM "test_replacing" WHERE ("group_id" = 1) ' \
-          'ORDER BY "version" DESC LIMIT 1 BY group_id, id) AS "t1" ' \
+          'ORDER BY "version" DESC, "_block_number" DESC LIMIT 1 BY group_id, id) AS "t1" ' \
           'WHERE ("is_deleted" = 0) ORDER BY rand()',
         )
       end
@@ -30,7 +30,8 @@ describe UmbrellioUtils::ClickHouse do
         sql = ch.from(:test_replacing_no_delete).deduplicate.sql
         expect(sql).to eq(
           'SELECT * FROM (SELECT * FROM "test_replacing_no_delete" ' \
-          'ORDER BY "version" DESC LIMIT 1 BY id) AS "t1" ORDER BY rand()',
+          'ORDER BY "version" DESC, "_block_number" DESC LIMIT 1 BY id) AS "t1" ' \
+          'ORDER BY rand()',
         )
       end
 
@@ -51,9 +52,9 @@ describe UmbrellioUtils::ClickHouse do
         expect(sql).to include('WHERE ("is_deleted" = 0)')
       end
 
-      it "orders by version first and keeps the caller's ordering as a tiebreaker" do
+      it "orders by version and insert order and keeps the caller's ordering as a tiebreaker" do
         sql = ch.from(:test_replacing).order(:payload).deduplicate.sql
-        expect(sql).to include('ORDER BY "version" DESC, "payload" LIMIT 1 BY')
+        expect(sql).to include('ORDER BY "version" DESC, "_block_number" DESC, "payload" LIMIT')
       end
     end
 
@@ -112,6 +113,32 @@ describe UmbrellioUtils::ClickHouse do
           final: 1,
         )
         expect(deduped).to eq(final)
+      end
+    end
+
+    # Merges are stopped so versions with equal version numbers stay in separate parts,
+    # and a single stream reads them in a fixed order.
+    describe "versions with equal version numbers" do
+      around do |example|
+        ch.execute("SYSTEM STOP MERGES test_replacing")
+        example.run
+      ensure
+        ch.execute("SYSTEM START MERGES test_replacing")
+      end
+
+      before do
+        %w[old new].each do |payload|
+          row = { group_id: 1, id: 1, payload:, version: 1, is_deleted: 0 }
+          ch.insert("test_replacing", rows: [row])
+        end
+      end
+
+      it "keeps the last inserted one, as FINAL does" do
+        query = ch.from(:test_replacing).deduplicate.select(:payload)
+        final = ch.from(:test_replacing).select(:payload)
+
+        expect(ch.query(query, max_threads: 1)).to eq([{ payload: "new" }])
+        expect(ch.query(final, final: 1, max_threads: 1)).to eq([{ payload: "new" }])
       end
     end
   end
