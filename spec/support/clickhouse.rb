@@ -43,6 +43,16 @@ client.execute(<<~SQL)
   ORDER BY id;
 SQL
 
+# The partition key is outside the sorting key, so one row can have versions in
+# several partitions.
+client.execute(<<~SQL)
+  CREATE TABLE IF NOT EXISTS test_replacing_partitioned
+  (id Int32, part_key Int32, payload String, version Int32)
+  ENGINE = ReplacingMergeTree(version)
+  PARTITION BY part_key
+  ORDER BY id;
+SQL
+
 # Distributed tables carry no sorting key of their own, so metadata lookup has
 # to resolve through to the local table.
 client.execute(<<~SQL)
