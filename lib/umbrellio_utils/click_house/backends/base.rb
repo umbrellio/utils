@@ -92,11 +92,16 @@ module UmbrellioUtils
           # filter on `is_deleted` and so a caller's projection still resolves;
           # that projection is re-applied outside instead.
           #
-          # The version ordering leads, since it decides which row survives —
-          # any ordering the caller set is kept after it as a tiebreaker.
+          # Equal versions are resolved as FINAL does: the greater partition ID,
+          # then the last insert within it. The caller's ordering comes last.
           def deduplicated_source(meta)
             clone(select: nil)
-              .order(Sequel.desc(meta.version), *@opts[:order])
+              .order(
+                Sequel.desc(meta.version),
+                Sequel.desc(:_partition_id),
+                Sequel.desc(:_block_number),
+                *@opts[:order],
+              )
               .limit_by(*meta.sorting_key.map { |expr| Sequel.lit(expr) })
           end
 
